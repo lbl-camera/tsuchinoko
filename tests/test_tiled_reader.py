@@ -190,3 +190,50 @@ def test_empty_run(tiled_client):
         detector_name="detector",
     )
     assert reader.read_new() == []
+
+
+# ---------------------------------------------------------------------------
+# Out-of-order storage (run 6a60e6fb: rows came back evens-then-odds)
+# ---------------------------------------------------------------------------
+
+class _FakeInternal:
+    def __init__(self, df):
+        self._df = df
+
+    def read(self):
+        return self._df
+
+
+class _FakePrimary:
+    def __init__(self, df):
+        self.base = {"internal": _FakeInternal(df)}
+
+
+class _FakeClient:
+    """Serves the events with seq_num <= n, in a fixed *storage* order."""
+
+    def __init__(self, df):
+        self._df = df
+        self.n = 0
+
+    def __getitem__(self, uid):
+        return {"primary": _FakePrimary(self._df[self._df.seq_num <= self.n])}
+
+
+def test_out_of_order_rows_are_read_once_each_in_seq_order():
+    pd = pytest.importorskip("pandas")
+    # Storage order like the real run: 1-4 in order, then evens 6,8 before odds 5,7,9
+    order = [1, 2, 3, 4, 6, 8, 5, 7, 9]
+    df = pd.DataFrame({
+        "seq_num": order,
+        "x_motor": [float(s) for s in order],
+        "detector": [s / 10 for s in order],
+    })
+    client = _FakeClient(df)
+    reader = TiledReader(client, "run", ["x_motor"], "detector")
+    got = []
+    for n in range(1, 10):
+        client.n = n
+        got += reader.read_new()
+    assert [pos[0] for pos, *_ in got] == [float(s) for s in range(1, 10)]
+    assert [val for _, val, *_ in got] == [s / 10 for s in range(1, 10)]
